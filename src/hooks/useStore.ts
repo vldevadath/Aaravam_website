@@ -1,6 +1,6 @@
-import { useEffect, useMemo, useCallback } from 'react';
-import { useQuery, useMutation } from 'convex/react';
-import { api } from '../../convex/_generated/api';
+import { useState, useEffect, useCallback } from 'react';
+import { db } from '../firebase';
+import { ref, onValue, set, push, remove as fbRemove, update as fbUpdate } from 'firebase/database';
 
 export type Team = {
   id: string;
@@ -41,82 +41,110 @@ export type Achiever = {
   photoUrl?: string;
 };
 
+function useFirebaseData<T>(path: string) {
+  const [data, setData] = useState<T[]>([]);
+  useEffect(() => {
+    const dbRef = ref(db, path);
+    const unsubscribe = onValue(dbRef, (snapshot) => {
+      if (snapshot.exists()) {
+        const val = snapshot.val();
+        const arr = Object.keys(val).map(key => ({
+          id: key,
+          ...val[key]
+        }));
+        setData(arr);
+      } else {
+        setData([]);
+      }
+    });
+    return () => unsubscribe();
+  }, [path]);
+  return data;
+}
+
+const DEFAULT_TEAMS: Omit<Team, 'id'>[] = [
+  { name: "PG-PhD", colorHex: "#A855F7" },
+  { name: "'22 Batch", colorHex: "#3B82F6" },
+  { name: "'23 Batch", colorHex: "#10B981" },
+  { name: "'24 Batch", colorHex: "#F59E0B" },
+  { name: "'25 Batch", colorHex: "#EF4444" },
+];
+
 export function useTeams() {
-  const rawTeams = useQuery(api.teams.list) ?? [];
-  const seedTeams = useMutation(api.teams.seed);
+  const teams = useFirebaseData<Team>('teams');
 
   useEffect(() => {
-    if (rawTeams.length === 0) {
-      seedTeams();
-    }
-  }, [rawTeams, seedTeams]);
-
-  const teams = useMemo(() => {
-    return rawTeams.map((t: any) => ({
-      id: t.id,
-      name: t.name,
-      colorHex: t.colorHex,
-    }));
-  }, [rawTeams]);
+    const dbRef = ref(db, 'teams');
+    onValue(dbRef, (snap) => {
+      if (!snap.exists()) {
+        DEFAULT_TEAMS.forEach(t => {
+          const newRef = push(ref(db, 'teams'));
+          set(newRef, t);
+        });
+      }
+    }, { onlyOnce: true });
+  }, []);
 
   return { teams, refresh: () => {} };
 }
 
 export function useEvents() {
-  const rawEvents = useQuery(api.events.list) ?? [];
-  const mutateAdd = useMutation(api.events.add);
-  const mutateUpdate = useMutation(api.events.update);
-  const mutateRemove = useMutation(api.events.remove);
-
-  const events = useMemo(() => {
-    return rawEvents.map((e: any) => ({
-      id: e._id,
-      name: e.name,
-      category: e.category,
-      day: e.day,
-      date: e.date,
-      time: e.time,
-      venue: e.venue,
-    }));
-  }, [rawEvents]);
+  const events = useFirebaseData<Event>('events');
 
   const add = useCallback((ev: Omit<Event, 'id'>) => {
-    mutateAdd(ev);
-  }, [mutateAdd]);
+    const newRef = push(ref(db, 'events'));
+    set(newRef, ev);
+  }, []);
 
   const update = useCallback((id: string, patch: Partial<Event>) => {
-    const { id: _, ...rest } = patch;
-    mutateUpdate({ id: id as any, ...rest });
-  }, [mutateUpdate]);
+    fbUpdate(ref(db, `events/${id}`), patch);
+  }, []);
 
   const remove = useCallback((id: string) => {
-    mutateRemove({ id: id as any });
-  }, [mutateRemove]);
+    fbRemove(ref(db, `events/${id}`));
+  }, []);
 
   return { events, refresh: () => {}, add, update, remove };
 }
 
 export function useScores() {
-  const rawScores = useQuery(api.scores.list) ?? [];
-  const mutateUpsert = useMutation(api.scores.upsert);
-  const mutateClear = useMutation(api.scores.clearEventScores);
-
-  const scores = useMemo(() => {
-    return rawScores.map((s: any) => ({
-      id: s._id,
-      eventId: s.eventId,
-      teamId: s.teamId,
-      points: s.points,
-    }));
-  }, [rawScores]);
+  const scores = useFirebaseData<Score>('scores');
 
   const upsert = useCallback((eventId: string, teamId: string, points: number) => {
-    mutateUpsert({ eventId, teamId, points });
-  }, [mutateUpsert]);
+    const dbRef = ref(db, 'scores');
+    onValue(dbRef, (snap) => {
+      let existingId = null;
+      if (snap.exists()) {
+        const val = snap.val();
+        for (const key in val) {
+          if (val[key].eventId === eventId && val[key].teamId === teamId) {
+            existingId = key;
+            break;
+          }
+        }
+      }
+      if (existingId) {
+        fbUpdate(ref(db, `scores/${existingId}`), { points });
+      } else {
+        const newRef = push(ref(db, 'scores'));
+        set(newRef, { eventId, teamId, points });
+      }
+    }, { onlyOnce: true });
+  }, []);
 
   const clear = useCallback((eventId: string) => {
-    mutateClear({ eventId });
-  }, [mutateClear]);
+    const dbRef = ref(db, 'scores');
+    onValue(dbRef, (snap) => {
+      if (snap.exists()) {
+        const val = snap.val();
+        for (const key in val) {
+          if (val[key].eventId === eventId) {
+            fbRemove(ref(db, `scores/${key}`));
+          }
+        }
+      }
+    }, { onlyOnce: true });
+  }, []);
 
   const totalByTeam = useCallback(() => {
     const totals: Record<string, number> = {};
@@ -130,54 +158,63 @@ export function useScores() {
 }
 
 export function useWinners() {
-  const rawWinners = useQuery(api.winners.list) ?? [];
-  const mutateUpsert = useMutation(api.winners.upsert);
-  const mutateDelete = useMutation(api.winners.deleteWinner);
-
-  const winners = useMemo(() => {
-    return rawWinners.map((w: any) => ({
-      id: w._id,
-      eventId: w.eventId,
-      firstPlace: w.firstPlace,
-      secondPlace: w.secondPlace,
-      thirdPlace: w.thirdPlace,
-    }));
-  }, [rawWinners]);
+  const winners = useFirebaseData<Winner>('winners');
 
   const upsert = useCallback((eventId: string, patch: { firstPlace?: string; secondPlace?: string; thirdPlace?: string }) => {
-    mutateUpsert({ eventId, ...patch });
-  }, [mutateUpsert]);
+    const dbRef = ref(db, 'winners');
+    onValue(dbRef, (snap) => {
+      let existingId = null;
+      if (snap.exists()) {
+        const val = snap.val();
+        for (const key in val) {
+          if (val[key].eventId === eventId) {
+            existingId = key;
+            break;
+          }
+        }
+      }
+      if (existingId) {
+        fbUpdate(ref(db, `winners/${existingId}`), patch);
+      } else {
+        const newRef = push(ref(db, 'winners'));
+        set(newRef, { eventId, ...patch });
+      }
+    }, { onlyOnce: true });
+  }, []);
 
   const remove = useCallback((eventId: string) => {
-    mutateDelete({ eventId });
-  }, [mutateDelete]);
+    const dbRef = ref(db, 'winners');
+    onValue(dbRef, (snap) => {
+      if (snap.exists()) {
+        const val = snap.val();
+        for (const key in val) {
+          if (val[key].eventId === eventId) {
+            fbRemove(ref(db, `winners/${key}`));
+          }
+        }
+      }
+    }, { onlyOnce: true });
+  }, []);
 
   return { winners, refresh: () => {}, upsert, remove };
 }
 
 export function useAchievers() {
-  const rawAchievers = useQuery(api.achievers.list) ?? [];
-  const mutateUpsert = useMutation(api.achievers.upsert);
-  const mutateRemove = useMutation(api.achievers.remove);
-
-  const achievers = useMemo(() => {
-    return rawAchievers.map((a: any) => ({
-      id: a._id,
-      title: a.title,
-      name: a.name,
-      points: a.points,
-      photoUrl: a.photoUrl,
-    }));
-  }, [rawAchievers]);
+  const achievers = useFirebaseData<Achiever>('achievers');
 
   const upsert = useCallback((a: Omit<Achiever, 'id'> & { id?: string }) => {
-    const { id, ...data } = a;
-    mutateUpsert({ id: id as any, ...data });
-  }, [mutateUpsert]);
+    if (a.id) {
+      const { id, ...data } = a;
+      fbUpdate(ref(db, `achievers/${id}`), data);
+    } else {
+      const newRef = push(ref(db, 'achievers'));
+      set(newRef, a);
+    }
+  }, []);
 
   const remove = useCallback((id: string) => {
-    mutateRemove({ id: id as any });
-  }, [mutateRemove]);
+    fbRemove(ref(db, `achievers/${id}`));
+  }, []);
 
   return { achievers, refresh: () => {}, upsert, remove };
 }

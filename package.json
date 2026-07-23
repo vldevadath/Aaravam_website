@@ -14,7 +14,7 @@
   },
   "dependencies": {
     "canvas-confetti": "^1.9.4",
-    "convex": "^1.42.3",
+    "firebase": "^12.16.0",
     "framer-motion": "^12.42.2",
     "lucide-react": "^1.25.0",
     "react": "^19.2.7",
