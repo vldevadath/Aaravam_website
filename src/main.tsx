@@ -7,7 +7,7 @@ import './index.css'
 
 ReactDOM.createRoot(document.getElementById('root')!).render(
   // Remove StrictMode to avoid double useEffect invocations interfering with the loading screen timer
-  <BrowserRouter>
+  <BrowserRouter basename="/Aaravam_website/">
     <ConvexProvider>
       <App />
     </ConvexProvider>
